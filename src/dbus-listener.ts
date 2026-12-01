@@ -334,12 +334,9 @@ export class DbusListener {
     )
   }
 
-  // On a GX, Signal K reads the CAN bus itself: leave non-Victron devices to it
+  // Leave non-Victron N2K devices to Signal K when it also reads that CAN bus
   private ignoringN2k() {
-    return (
-      this.options.installType === 'local' &&
-      this.options.ignoreNonVictronN2k !== false
-    )
+    return this.options.ignoreNonVictronN2k === true
   }
 
   private signal_receive(m: any) {

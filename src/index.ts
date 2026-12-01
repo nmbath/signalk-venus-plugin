@@ -144,8 +144,8 @@ module.exports = function (app: ServerAPI) {
             type: 'boolean',
             title: 'Ignore non-Victron NMEA 2000 devices',
             description:
-              "Only when running on the GX device. Disable if Signal K doesn't read the CAN port these devices are on",
-            default: true
+              'Applies to local and remote D-Bus. Enable if Signal K also reads the CAN port these devices are on, so they are not seen twice',
+            default: false
           },
           useDeviceNames: {
             type: 'boolean',
