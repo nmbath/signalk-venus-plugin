@@ -1006,6 +1006,28 @@ export const getMappings = (
           'Total power produced by all solar chargers of the Victron system.'
       }
     },
+    '/Pv/TargetPower': {
+      path: (m) => {
+        return `electrical.${m.venusName}.totalPanelTargetPower`
+      },
+      requiresInstance: false,
+      units: 'W',
+      meta: {
+        description:
+          'Power all solar panels could deliver at the measured irradiance.'
+      }
+    },
+    '/Pv/UnusedPower': {
+      path: (m) => {
+        return `electrical.${m.venusName}.totalPanelUnusedPower`
+      },
+      requiresInstance: false,
+      units: 'W',
+      meta: {
+        description:
+          'Solar power not used because chargers are limiting. Null when none are.'
+      }
+    },
     '/Course': {
       path: 'navigation.courseOverGroundTrue',
       requiresInstance: false,
@@ -1453,10 +1475,14 @@ export const getDIMappings = (
 
 export const getRegExMappings = (
   app: any,
-  _options: any,
+  options: any,
   state: any
 ): VenusToSignalKRegExMapping[] => {
   return [
+    {
+      regex: SOLAR_TARGET_REGEX,
+      mappings: getSolarTargetMapping(options)
+    },
     {
       regex: /^\/SwitchableOutput\/([^/]+)\/State$/,
       mappings: getSwitchStateMapping(app, state)
@@ -1621,6 +1647,33 @@ const getDimmingSwitchMeta = (app: ServerAPI, state: any, m: Message) => {
   }
 
   return Object.keys(meta).length > 0 ? meta : undefined
+}
+
+// Published by com.victronenergy.system for each solar charger
+const SOLAR_TARGET_REGEX = /^\/Pv\/Charger\/(\d+)\/(Target|Unused)Power$/
+
+const getSolarTargetMapping = (options: any): VenusToSignalKMapping[] => {
+  return [
+    {
+      path: (m: Message) => {
+        const [, instance, kind] = m.path.match(SOLAR_TARGET_REGEX)!
+        // the message is from the system service, so look up the charger's id
+        const mapping = options.instanceMappings?.find(
+          (mapping: any) =>
+            mapping.type === 'com.victronenergy.solarcharger' &&
+            mapping.venusId == instance
+        )
+        return `electrical.solar.${mapping?.signalkId ?? instance}.panel${kind}Power`
+      },
+      requiresInstance: false,
+      units: 'W',
+      meta: (m: Message) => ({
+        description: m.path.endsWith('/TargetPower')
+          ? 'Power the solar panels could deliver at the measured irradiance.'
+          : 'Solar power not used because the charger is limiting. Null when it is not.'
+      })
+    }
+  ]
 }
 
 const getSwitchStateMapping = (app: ServerAPI, state: any) => {
