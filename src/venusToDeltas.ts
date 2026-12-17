@@ -766,6 +766,14 @@ export function degsToRad(m: Message) {
   return Number(m.value) * (Math.PI / 180.0)
 }
 
+export function isMeteo(m: Message) {
+  return m.senderName.startsWith('com.victronenergy.meteo')
+}
+
+export function getMeteoPath(m: Message, name: string) {
+  return isMeteo(m) ? makePath(m, `${m.instanceName}.${name}`) : undefined
+}
+
 const fluidTypeMapping: { [key: number]: string } = {
   0: 'fuel',
   1: 'freshWater',

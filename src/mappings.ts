@@ -21,6 +21,8 @@ import {
   getFluidType,
   getTemperaturePath,
   degsToRad,
+  isMeteo,
+  getMeteoPath,
   convertErrorToNotification,
   convertRuuivStatus,
   convertSource,
@@ -1080,6 +1082,31 @@ export const getMappings = (
     '/WindSpeed': {
       path: 'environment.wind.speedApparent',
       requiresInstance: false
+    },
+    // com.victronenergy.meteo, e.g. IMT solar irradiance sensors
+    '/Irradiance': {
+      path: (m) => (isMeteo(m) ? 'environment.outside.irradiance' : undefined),
+      requiresInstance: false,
+      units: 'W/m2',
+      meta: {
+        displayName: 'Solar Irradiance',
+        description: 'Solar irradiance measured in the plane of the sensor'
+      }
+    },
+    '/CellTemperature': {
+      path: (m) => getMeteoPath(m, 'cellTemperature'),
+      conversion: celsiusToKelvin,
+      units: 'K'
+    },
+    '/ExternalTemperature2': {
+      path: (m) => getMeteoPath(m, 'externalTemperature2'),
+      conversion: celsiusToKelvin,
+      units: 'K'
+    },
+    '/TodaysYield': {
+      path: (m) => getMeteoPath(m, 'estimatedYieldToday'),
+      conversion: kWhToJoules,
+      units: 'J'
     },
     '/SystemState/State': [
       {
