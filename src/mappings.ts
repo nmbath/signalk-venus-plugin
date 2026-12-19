@@ -73,6 +73,210 @@ const propulsionPath = (m: Message, name: string) =>
     ? `propulsion.${m.instanceName}.${name}`
     : undefined
 
+// Paths that only make sense on a com.victronenergy.battery service
+const batteryPath = (m: Message, name: string) =>
+  m.senderName.startsWith('com.victronenergy.battery')
+    ? makePath(m, `${m.instanceName}.${name}`)
+    : undefined
+
+// Per battery and per cell values from a BMS such as the Lynx Smart BMS NG,
+// e.g. /Battery/2/Cell/3/Voltage -> electrical.batteries.9.battery.2.cell.3.voltage
+const BATTERY_CELL_REGEX =
+  /^\/Battery\/(\d+)\/Cell\/(\d+)\/(Voltage|Temperature)$/
+const BATTERY_CAPACITY_REGEX = /^\/Battery\/(\d+)\/Capacity$/
+
+const getBatteryCellMapping = (): VenusToSignalKMapping[] => [
+  {
+    path: (m: Message) => {
+      const [, battery, cell, kind] = m.path.match(BATTERY_CELL_REGEX)!
+      return batteryPath(
+        m,
+        `battery.${battery}.cell.${cell}.${kind.toLowerCase()}`
+      )
+    },
+    conversion: (m: Message) =>
+      m.path.endsWith('/Temperature') ? celsiusToKelvin(m) : m.value,
+    meta: (m: Message) => ({
+      units: m.path.endsWith('/Temperature') ? 'K' : 'V'
+    })
+  }
+]
+
+// Lynx distributors and their fuses, as reported by a Lynx Smart BMS.
+// Fuses are numbered from 1, as the GX shows them (D-Bus index 0 is fuse 1).
+const DISTRIBUTOR_REGEX =
+  /^\/Distributor\/([A-Z])\/(Status|Alarms\/ConnectionLost)$/
+const FUSE_REGEX =
+  /^\/Distributor\/([A-Z])\/Fuse\/(\d+)\/(Name|Status|Alarms\/Blown)$/
+const SMART_LITHIUM_ERROR_REGEX = /^\/Errors\/SmartLithium\/(\w+)$/
+
+const distributorStatus: { [key: number]: string } = {
+  0: 'not available',
+  1: 'ok',
+  2: 'no power on busbar',
+  3: 'connection lost'
+}
+
+const fuseStatus: { [key: number]: string } = {
+  0: 'not available',
+  1: 'not used',
+  2: 'ok',
+  3: 'blown'
+}
+
+const notificationPath = (m: Message, name: string) => {
+  const path = batteryPath(m, name)
+  return path && `notifications.${path}`
+}
+
+// A flag that is 0 when all is well. Alarms are 1 (warning) or 2 (alarm);
+// errors are always an alarm.
+const flagToNotification = (
+  app: ServerAPI,
+  m: Message,
+  path: string,
+  message: string,
+  isError = false
+) => {
+  const existing: any = app?.getSelfPath?.(path)
+  if (m.value == 0) {
+    return existing?.value && existing.value.state !== 'normal'
+      ? { state: 'normal', message }
+      : undefined
+  }
+  // a notification cleared to normal carries no method
+  const method = Array.isArray(existing?.value?.method)
+    ? existing.value.method
+    : ['visual', 'sound']
+  return {
+    state: !isError && m.value == 1 ? 'warn' : 'alarm',
+    message,
+    method
+  }
+}
+
+const getDistributorMapping = (app: ServerAPI): VenusToSignalKMapping[] => {
+  const parse = (m: Message) => {
+    const [, distributor, kind] = m.path.match(DISTRIBUTOR_REGEX)!
+    return { distributor, kind }
+  }
+  return [
+    {
+      path: (m: Message) => {
+        const { distributor, kind } = parse(m)
+        return kind === 'Status'
+          ? batteryPath(m, `distributor.${distributor}.status`)
+          : undefined
+      },
+      conversion: (m: Message) => distributorStatus[m.value] ?? null
+    },
+    {
+      path: (m: Message) => {
+        const { distributor, kind } = parse(m)
+        return kind === 'Status'
+          ? batteryPath(m, `distributor.${distributor}.statusNumber`)
+          : undefined
+      }
+    },
+    {
+      path: (m: Message) => {
+        const { distributor, kind } = parse(m)
+        return kind === 'Alarms/ConnectionLost'
+          ? notificationPath(m, `distributor.${distributor}.connectionLost`)
+          : undefined
+      },
+      conversion: (m: Message, path: string) =>
+        flagToNotification(
+          app,
+          m,
+          path,
+          `Lynx distributor ${parse(m).distributor} connection lost`
+        )
+    }
+  ]
+}
+
+const getFuseMapping = (app: ServerAPI): VenusToSignalKMapping[] => {
+  const parse = (m: Message) => {
+    const [, distributor, index, kind] = m.path.match(FUSE_REGEX)!
+    return {
+      kind,
+      fuse: `distributor.${distributor}.fuse.${Number(index) + 1}`,
+      label: `distributor ${distributor}, fuse ${Number(index) + 1}`
+    }
+  }
+  return [
+    {
+      path: (m: Message) => {
+        const { kind, fuse } = parse(m)
+        return kind === 'Name' ? batteryPath(m, `${fuse}.name`) : undefined
+      }
+    },
+    {
+      path: (m: Message) => {
+        const { kind, fuse } = parse(m)
+        return kind === 'Status' ? batteryPath(m, `${fuse}.status`) : undefined
+      },
+      conversion: (m: Message) => fuseStatus[m.value] ?? null
+    },
+    {
+      path: (m: Message) => {
+        const { kind, fuse } = parse(m)
+        return kind === 'Status'
+          ? batteryPath(m, `${fuse}.statusNumber`)
+          : undefined
+      }
+    },
+    {
+      path: (m: Message) => {
+        const { kind, fuse } = parse(m)
+        return kind === 'Alarms/Blown'
+          ? notificationPath(m, `${fuse}.blown`)
+          : undefined
+      },
+      conversion: (m: Message, path: string) => {
+        const { fuse, label } = parse(m)
+        const name = (
+          app?.getSelfPath?.(batteryPath(m, `${fuse}.name`)!) as any
+        )?.value
+        return flagToNotification(
+          app,
+          m,
+          path,
+          name ? `Fuse blown: ${name} (${label})` : `Fuse blown: ${label}`
+        )
+      }
+    }
+  ]
+}
+
+const getSmartLithiumErrorMapping = (
+  app: ServerAPI
+): VenusToSignalKMapping[] => [
+  {
+    // e.g. /Errors/SmartLithium/NrOfBatteries -> smartLithium.numberOfBatteries
+    path: (m: Message) => {
+      const [, error] = m.path.match(SMART_LITHIUM_ERROR_REGEX)!
+      const name = camelcase(error).replace(/^nrOf/, 'numberOf')
+      return notificationPath(m, `smartLithium.${name}`)
+    },
+    conversion: (m: Message, path: string) => {
+      const [, error] = m.path.match(SMART_LITHIUM_ERROR_REGEX)!
+      const words = error
+        .replace(/^NrOf/, 'NumberOf')
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .toLowerCase()
+      return flagToNotification(
+        app,
+        m,
+        path,
+        `Smart Lithium error: ${words}`,
+        true
+      )
+    }
+  }
+]
+
 export const getMappings = (
   app: ServerAPI,
   options: any,
@@ -282,6 +486,64 @@ export const getMappings = (
         `electrical.batteries.${m.instanceName}.capacity.dischargedEnergy`,
       conversion: ahToCoulomb,
       units: 'C'
+    },
+    // Cell summaries from a BMS such as the Lynx Smart BMS (NG)
+    '/System/MinCellVoltage': {
+      path: (m) => batteryPath(m, 'cell.voltage.min'),
+      units: 'V'
+    },
+    '/System/MaxCellVoltage': {
+      path: (m) => batteryPath(m, 'cell.voltage.max'),
+      units: 'V'
+    },
+    '/System/MinVoltageCellId': {
+      path: (m) => batteryPath(m, 'cell.voltage.minId')
+    },
+    '/System/MaxVoltageCellId': {
+      path: (m) => batteryPath(m, 'cell.voltage.maxId')
+    },
+    '/System/MinCellTemperature': {
+      path: (m) => batteryPath(m, 'cell.temperature.min'),
+      conversion: celsiusToKelvin,
+      units: 'K'
+    },
+    '/System/MaxCellTemperature': {
+      path: (m) => batteryPath(m, 'cell.temperature.max'),
+      conversion: celsiusToKelvin,
+      units: 'K'
+    },
+    '/System/MinTemperatureCellId': {
+      path: (m) => batteryPath(m, 'cell.temperature.minId')
+    },
+    '/System/MaxTemperatureCellId': {
+      path: (m) => batteryPath(m, 'cell.temperature.maxId')
+    },
+    '/History/MinimumCellVoltage': {
+      path: (m) => batteryPath(m, 'cell.voltage.lowest'),
+      units: 'V',
+      meta: { description: 'Lowest cell voltage since the history was cleared' }
+    },
+    '/History/MaximumCellVoltage': {
+      path: (m) => batteryPath(m, 'cell.voltage.highest'),
+      units: 'V',
+      meta: {
+        description: 'Highest cell voltage since the history was cleared'
+      }
+    },
+    '/System/NrOfBatteries': {
+      path: (m) => batteryPath(m, 'numberOfBatteries')
+    },
+    '/System/NrOfCellsPerBattery': {
+      path: (m) => batteryPath(m, 'cellsPerBattery')
+    },
+    '/System/BatteriesParallel': {
+      path: (m) => batteryPath(m, 'batteriesParallel')
+    },
+    '/System/BatteriesSeries': {
+      path: (m) => batteryPath(m, 'batteriesSeries')
+    },
+    '/Balancer/Status': {
+      path: (m) => batteryPath(m, 'bms.balancerStatus')
     },
     '/Pv/I': {
       path: (m) => `electrical.solar.${m.instanceName}.panelCurrent`,
@@ -518,13 +780,23 @@ export const getMappings = (
       },
       conversion: (m, path) => convertErrorToNotification(app, m, path)
     },
-    '/Capacity': {
-      path: (m) => {
-        return typeof m.fluidType === 'undefined'
-          ? undefined
-          : 'tanks.' + getFluidType(m.fluidType) + `.${m.instanceName}.capacity`
+    '/Capacity': [
+      {
+        path: (m) => {
+          return typeof m.fluidType === 'undefined'
+            ? undefined
+            : 'tanks.' +
+                getFluidType(m.fluidType) +
+                `.${m.instanceName}.capacity`
+        }
+      },
+      {
+        // Ah; capacity.nominal is energy (J), so this is published as charge
+        path: (m) => batteryPath(m, 'capacity.nominalCharge'),
+        conversion: ahToCoulomb,
+        units: 'C'
       }
-    },
+    ],
     '/Remaining': {
       path: (m) => {
         return typeof m.fluidType === 'undefined'
@@ -1482,6 +1754,35 @@ export const getRegExMappings = (
     {
       regex: SOLAR_TARGET_REGEX,
       mappings: getSolarTargetMapping(options)
+    },
+    {
+      regex: BATTERY_CELL_REGEX,
+      mappings: getBatteryCellMapping()
+    },
+    {
+      regex: BATTERY_CAPACITY_REGEX,
+      mappings: [
+        {
+          path: (m: Message) => {
+            const [, battery] = m.path.match(BATTERY_CAPACITY_REGEX)!
+            return batteryPath(m, `battery.${battery}.capacity.nominalCharge`)
+          },
+          conversion: ahToCoulomb,
+          units: 'C'
+        }
+      ]
+    },
+    {
+      regex: DISTRIBUTOR_REGEX,
+      mappings: getDistributorMapping(app)
+    },
+    {
+      regex: FUSE_REGEX,
+      mappings: getFuseMapping(app)
+    },
+    {
+      regex: SMART_LITHIUM_ERROR_REGEX,
+      mappings: getSmartLithiumErrorMapping(app)
     },
     {
       regex: /^\/SwitchableOutput\/([^/]+)\/State$/,
