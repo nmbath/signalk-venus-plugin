@@ -28,6 +28,7 @@ import {
   convertSource,
   convertRunningByConditionCode,
   convertSystemState,
+  isLynxCells,
   mapInputState
 } from './venusToDeltas'
 
@@ -75,7 +76,7 @@ const propulsionPath = (m: Message, name: string) =>
 
 // Paths that only make sense on a com.victronenergy.battery service
 const batteryPath = (m: Message, name: string) =>
-  m.senderName.startsWith('com.victronenergy.battery')
+  m.senderName.startsWith('com.victronenergy.battery') || isLynxCells(m)
     ? makePath(m, `${m.instanceName}.${name}`)
     : undefined
 
@@ -84,6 +85,39 @@ const batteryPath = (m: Message, name: string) =>
 const BATTERY_CELL_REGEX =
   /^\/Battery\/(\d+)\/Cell\/(\d+)\/(Voltage|Temperature)$/
 const BATTERY_CAPACITY_REGEX = /^\/Battery\/(\d+)\/Capacity$/
+
+// Per battery readings, published by dbus-lynx-cells
+const BATTERY_READING_REGEX =
+  /^\/Battery\/(\d+)\/(Voltage|Current|Temperature|Serial|Status)$/
+
+const batteryReadings: {
+  [kind: string]: { name: string; units?: string; toKelvin?: boolean }
+} = {
+  Voltage: { name: 'voltage', units: 'V' },
+  Current: { name: 'current', units: 'A' },
+  Temperature: { name: 'temperature', units: 'K', toKelvin: true },
+  // a label such as '12v Bat 1', not a serial number
+  Serial: { name: 'name' },
+  Status: { name: 'statusNumber' }
+}
+
+const getBatteryReadingMapping = (): VenusToSignalKMapping[] => [
+  {
+    path: (m: Message) => {
+      const [, battery, kind] = m.path.match(BATTERY_READING_REGEX)!
+      return batteryPath(m, `battery.${battery}.${batteryReadings[kind].name}`)
+    },
+    conversion: (m: Message) => {
+      const [, , kind] = m.path.match(BATTERY_READING_REGEX)!
+      return batteryReadings[kind].toKelvin ? celsiusToKelvin(m) : m.value
+    },
+    meta: (m: Message) => {
+      const [, , kind] = m.path.match(BATTERY_READING_REGEX)!
+      const units = batteryReadings[kind].units
+      return units ? { units } : undefined
+    }
+  }
+]
 
 const getBatteryCellMapping = (): VenusToSignalKMapping[] => [
   {
@@ -1758,6 +1792,10 @@ export const getRegExMappings = (
     {
       regex: BATTERY_CELL_REGEX,
       mappings: getBatteryCellMapping()
+    },
+    {
+      regex: BATTERY_READING_REGEX,
+      mappings: getBatteryReadingMapping()
     },
     {
       regex: BATTERY_CAPACITY_REGEX,
