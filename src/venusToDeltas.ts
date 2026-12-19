@@ -51,6 +51,9 @@ export class VenusToSignalK {
     ) => void
   ) {
     state.knownPaths = []
+    // sender and path of every value sent, so a sender that never had a
+    // value does not send null over another sender's value on that path
+    state.sendersWithValue = new Set<string>()
     state.knownSenders = []
     state.sentModeMeta = false
     state.loggedUnknowns = []
@@ -158,13 +161,17 @@ export class VenusToSignalK {
         theValue = null
       }
 
+      const senderPath = `${m.senderName}\u0000${thePath}`
       if (
         !mapping.sendNulls &&
         (theValue === undefined || theValue === null) &&
-        this.state.knownPaths.indexOf(thePath) === -1
+        !this.state.sendersWithValue.has(senderPath)
       ) {
         debug('mapping: no value')
         return
+      }
+      if (theValue !== undefined && theValue !== null) {
+        this.state.sendersWithValue.add(senderPath)
       }
 
       if (thePath !== undefined && theValue !== undefined) {
