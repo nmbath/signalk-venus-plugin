@@ -907,6 +907,12 @@ export const modeMeta = {
   ]
 }
 
+// Cell readout from dbus-lynx-cells, published as its own service with the
+// DeviceInstance of the Lynx Smart BMS it reads. Its data belongs to that battery.
+export function isLynxCells(msg: Message) {
+  return msg.senderName.startsWith('com.victronenergy.lynxcells')
+}
+
 export function makePath(
   msg: Message,
   path?: string,
@@ -914,7 +920,10 @@ export function makePath(
 ) {
   let type
 
-  if (msg.senderName.startsWith('com.victronenergy.battery')) {
+  if (
+    msg.senderName.startsWith('com.victronenergy.battery') ||
+    isLynxCells(msg)
+  ) {
     type = 'batteries'
   } else if (msg.senderName.startsWith('com.victronenergy.dcload')) {
     type = 'dcload'
