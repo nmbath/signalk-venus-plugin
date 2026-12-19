@@ -71,6 +71,35 @@ const propulsionPath = (m: Message, name: string) =>
     ? `propulsion.${m.instanceName}.${name}`
     : undefined
 
+// Paths that only make sense on a com.victronenergy.battery service
+const batteryPath = (m: Message, name: string) =>
+  m.senderName.startsWith('com.victronenergy.battery')
+    ? makePath(m, `${m.instanceName}.${name}`)
+    : undefined
+
+// Per battery and per cell values from a BMS such as the Lynx Smart BMS NG,
+// e.g. /Battery/2/Cell/3/Voltage -> electrical.batteries.9.battery.2.cell.3.voltage
+const BATTERY_CELL_REGEX =
+  /^\/Battery\/(\d+)\/Cell\/(\d+)\/(Voltage|Temperature)$/
+const BATTERY_CAPACITY_REGEX = /^\/Battery\/(\d+)\/Capacity$/
+
+const getBatteryCellMapping = (): VenusToSignalKMapping[] => [
+  {
+    path: (m: Message) => {
+      const [, battery, cell, kind] = m.path.match(BATTERY_CELL_REGEX)!
+      return batteryPath(
+        m,
+        `battery.${battery}.cell.${cell}.${kind.toLowerCase()}`
+      )
+    },
+    conversion: (m: Message) =>
+      m.path.endsWith('/Temperature') ? celsiusToKelvin(m) : m.value,
+    meta: (m: Message) => ({
+      units: m.path.endsWith('/Temperature') ? 'K' : 'V'
+    })
+  }
+]
+
 export const getMappings = (
   app: ServerAPI,
   options: any,
@@ -280,6 +309,64 @@ export const getMappings = (
         `electrical.batteries.${m.instanceName}.capacity.dischargedEnergy`,
       conversion: ahToCoulomb,
       units: 'C'
+    },
+    // Cell summaries from a BMS such as the Lynx Smart BMS (NG)
+    '/System/MinCellVoltage': {
+      path: (m) => batteryPath(m, 'cell.voltage.min'),
+      units: 'V'
+    },
+    '/System/MaxCellVoltage': {
+      path: (m) => batteryPath(m, 'cell.voltage.max'),
+      units: 'V'
+    },
+    '/System/MinVoltageCellId': {
+      path: (m) => batteryPath(m, 'cell.voltage.minId')
+    },
+    '/System/MaxVoltageCellId': {
+      path: (m) => batteryPath(m, 'cell.voltage.maxId')
+    },
+    '/System/MinCellTemperature': {
+      path: (m) => batteryPath(m, 'cell.temperature.min'),
+      conversion: celsiusToKelvin,
+      units: 'K'
+    },
+    '/System/MaxCellTemperature': {
+      path: (m) => batteryPath(m, 'cell.temperature.max'),
+      conversion: celsiusToKelvin,
+      units: 'K'
+    },
+    '/System/MinTemperatureCellId': {
+      path: (m) => batteryPath(m, 'cell.temperature.minId')
+    },
+    '/System/MaxTemperatureCellId': {
+      path: (m) => batteryPath(m, 'cell.temperature.maxId')
+    },
+    '/History/MinimumCellVoltage': {
+      path: (m) => batteryPath(m, 'cell.voltage.lowest'),
+      units: 'V',
+      meta: { description: 'Lowest cell voltage since the history was cleared' }
+    },
+    '/History/MaximumCellVoltage': {
+      path: (m) => batteryPath(m, 'cell.voltage.highest'),
+      units: 'V',
+      meta: {
+        description: 'Highest cell voltage since the history was cleared'
+      }
+    },
+    '/System/NrOfBatteries': {
+      path: (m) => batteryPath(m, 'numberOfBatteries')
+    },
+    '/System/NrOfCellsPerBattery': {
+      path: (m) => batteryPath(m, 'cellsPerBattery')
+    },
+    '/System/BatteriesParallel': {
+      path: (m) => batteryPath(m, 'batteriesParallel')
+    },
+    '/System/BatteriesSeries': {
+      path: (m) => batteryPath(m, 'batteriesSeries')
+    },
+    '/Balancer/Status': {
+      path: (m) => batteryPath(m, 'bms.balancerStatus')
     },
     '/Pv/I': {
       path: (m) => `electrical.solar.${m.instanceName}.panelCurrent`,
@@ -516,13 +603,23 @@ export const getMappings = (
       },
       conversion: (m, path) => convertErrorToNotification(app, m, path)
     },
-    '/Capacity': {
-      path: (m) => {
-        return typeof m.fluidType === 'undefined'
-          ? undefined
-          : 'tanks.' + getFluidType(m.fluidType) + `.${m.instanceName}.capacity`
+    '/Capacity': [
+      {
+        path: (m) => {
+          return typeof m.fluidType === 'undefined'
+            ? undefined
+            : 'tanks.' +
+                getFluidType(m.fluidType) +
+                `.${m.instanceName}.capacity`
+        }
+      },
+      {
+        // Ah; capacity.nominal is energy (J), so this is published as charge
+        path: (m) => batteryPath(m, 'capacity.nominalCharge'),
+        conversion: ahToCoulomb,
+        units: 'C'
       }
-    },
+    ],
     '/Remaining': {
       path: (m) => {
         return typeof m.fluidType === 'undefined'
@@ -1430,6 +1527,23 @@ export const getRegExMappings = (
   state: any
 ): VenusToSignalKRegExMapping[] => {
   return [
+    {
+      regex: BATTERY_CELL_REGEX,
+      mappings: getBatteryCellMapping()
+    },
+    {
+      regex: BATTERY_CAPACITY_REGEX,
+      mappings: [
+        {
+          path: (m: Message) => {
+            const [, battery] = m.path.match(BATTERY_CAPACITY_REGEX)!
+            return batteryPath(m, `battery.${battery}.capacity.nominalCharge`)
+          },
+          conversion: ahToCoulomb,
+          units: 'C'
+        }
+      ]
+    },
     {
       regex: /^\/SwitchableOutput\/([^/]+)\/State$/,
       mappings: getSwitchStateMapping(app, state)
