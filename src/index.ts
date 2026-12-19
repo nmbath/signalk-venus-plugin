@@ -140,6 +140,13 @@ module.exports = function (app: ServerAPI) {
             title: 'Interval (in seconds) to poll venus for current values',
             default: 20
           },
+          ignoreNonVictronN2k: {
+            type: 'boolean',
+            title: 'Ignore non-Victron NMEA 2000 devices',
+            description:
+              'Applies to local and remote D-Bus. Enable if Signal K also reads the CAN port these devices are on, so they are not seen twice',
+            default: false
+          },
           useDeviceNames: {
             type: 'boolean',
             title: 'Use the device names for paths',
