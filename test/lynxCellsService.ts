@@ -78,6 +78,35 @@ describe('dbus-lynx-cells service', () => {
     })
   })
 
+  it('keeps the BMS from sending null over the cell values', () => {
+    const vsk = new VenusToSignalK(
+      { getSelfPath: (_path: string) => undefined } as ServerAPI,
+      {},
+      {},
+      () => {}
+    )
+    const send = (senderName: string, value: any) =>
+      vsk
+        .toDelta({
+          path: '/System/MinCellVoltage',
+          value,
+          senderName,
+          instanceName: '1'
+        })
+        .flatMap((delta) => delta.updates)
+        .flatMap((u: any) => u.values || [])
+    const BMS = 'com.victronenergy.battery.socketcan_vecan0_vi1_uc314197'
+
+    expect(send(SERVICE, 3.31)).to.have.length(1)
+    // the BMS leaves the path empty
+    expect(send(BMS, [])).to.deep.equal([])
+    expect(send(BMS, null)).to.deep.equal([])
+    // a sender that had a value can still clear it
+    expect(send(SERVICE, null)).to.deep.equal([
+      { path: 'electrical.batteries.1.cell.voltage.min', value: null }
+    ])
+  })
+
   it('puts nothing else from the service on the battery', () => {
     const convert = converter()
     ;[
